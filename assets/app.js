@@ -161,4 +161,142 @@
     });
     total();
   })();
+
+  // ── tour: real app screens; the one in the middle is the current one, tabs and arrows move it, advances by itself while visible ──
+  var tr = d.getElementById('tour-track');
+  if (tr) (function () {
+    var slides = [].slice.call(tr.children), tabs = [].slice.call(d.querySelectorAll('.tour-tabs a')), cur = 0, auto = null, user = false;
+    function mark(i) {
+      cur = i;
+      slides.forEach(function (s, k) { s.classList.toggle('on', k === i); });
+      tabs.forEach(function (a, k) { if (k === i) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current'); });
+    }
+    function go(i) {
+      i = (i + slides.length) % slides.length;
+      var s = slides[i];
+      tr.scrollTo({ left: s.offsetLeft - (tr.clientWidth - s.offsetWidth) / 2, behavior: reduce ? 'auto' : 'smooth' });
+      mark(i);
+    }
+    var st = null;
+    tr.addEventListener('scroll', function () {
+      clearTimeout(st); st = setTimeout(function () {
+        var mid = tr.scrollLeft + tr.clientWidth / 2, best = 0, bd = 1e9;
+        slides.forEach(function (s, k) { var dd = Math.abs(s.offsetLeft + s.offsetWidth / 2 - mid); if (dd < bd) { bd = dd; best = k; } });
+        if (best !== cur) mark(best);
+      }, 80);
+    }, { passive: true });
+    function stopAuto() { user = true; clearInterval(auto); }
+    tabs.forEach(function (a, k) { a.addEventListener('click', function (e) { e.preventDefault(); stopAuto(); go(k); }); });
+    d.querySelector('.tour-nav.prev').addEventListener('click', function () { stopAuto(); go(cur - 1); });
+    d.querySelector('.tour-nav.next').addEventListener('click', function () { stopAuto(); go(cur + 1); });
+    slides.forEach(function (s, k) { s.addEventListener('click', function () { if (k !== cur) { stopAuto(); go(k); } }); });
+    ['pointerdown', 'wheel', 'touchstart'].forEach(function (ev) { tr.addEventListener(ev, stopAuto, { passive: true }); });
+    if (!reduce && 'IntersectionObserver' in window) {
+      new IntersectionObserver(function (es) {
+        clearInterval(auto);
+        if (es[0].isIntersecting && !user) auto = setInterval(function () { go(cur + 1); }, 4500);
+      }, { threshold: .5 }).observe(tr);
+    }
+    addEventListener('resize', function () { go(cur); });
+  })();
+
+  // ── guide route: drag the dot; more than 50 m from the dashed line shows the app's warning ──
+  var rt = d.querySelector('[data-w="route"]');
+  if (rt) (function () {
+    var R = JSON.parse(rt.dataset.route), dot = rt.querySelector('.me-d'), dev = rt.querySelector('.dev'), msg = rt.querySelector('[data-dev]');
+    var M_PER_UNIT = 2.2, was = false;   // map piece is ~880 m across
+    function distTo(x, y) {
+      var best = 1e9;
+      for (var k = 0; k < R.length - 1; k++) {
+        var ax = R[k][0], ay = R[k][1], bx = R[k + 1][0], by = R[k + 1][1], dx = bx - ax, dy = by - ay;
+        var u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+        best = Math.min(best, Math.hypot(ax + u * dx - x, ay + u * dy - y));
+      }
+      return best * M_PER_UNIT;
+    }
+    function place(px, py) {   // px, py in 0..1 of the piece
+      px = Math.max(.04, Math.min(.96, px)); py = Math.max(.12, Math.min(.82, py));
+      dot.style.left = px * 100 + '%'; dot.style.top = py * 100 + '%';
+      var m = Math.round(distTo(px * 400, py * 480)), off = m > 50;
+      rt.classList.toggle('off', off); dev.hidden = !off;
+      if (off) msg.textContent = fmt(S.dev, m);
+      if (off && !was && navigator.vibrate) navigator.vibrate(60);
+      was = off;
+    }
+    var drag = false;
+    function at(e) { var r = rt.getBoundingClientRect(); place((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); }
+    dot.addEventListener('pointerdown', function (e) { drag = true; dot.setPointerCapture(e.pointerId); e.preventDefault(); });
+    dot.addEventListener('pointermove', function (e) { if (drag) at(e); });
+    dot.addEventListener('pointerup', function () { drag = false; });
+    rt.addEventListener('click', function (e) { if (e.target === rt || e.target.closest('.rt')) at(e); });
+    // keyboard: arrow keys move the dot
+    dot.addEventListener('keydown', function (e) {
+      var k = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!k) return;
+      e.preventDefault(); place(parseFloat(dot.style.left) / 100 + k[0] * .03, parseFloat(dot.style.top) / 100 + k[1] * .03);
+    });
+  })();
+
+  // ── trip profile: whole trip / day 1 / day 2, scrub for elevation, distance and time ──
+  var pf = d.querySelector('[data-w="profile"]');
+  if (pf && data.trip) (function () {
+    var T = data.trip, svg = pf.querySelector('.pf'), area = svg.querySelector('.area'), ln = svg.querySelector('.ln'), cur = svg.querySelector('.cur'), dot = svg.querySelector('.dot');
+    var ele = pf.querySelector('[data-ele]'), atx = pf.querySelector('[data-at]'), day = 0, pts = [];
+    var nf1 = new Intl.NumberFormat(lang === 'en' ? 'en-US' : lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    function mins(s) { var a = s.split(' ')[1].split(':'); return +a[0] * 60 + +a[1]; }
+    function dayOf(p) { return p[2].slice(0, 5) === T[0][2].slice(0, 5) ? 1 : 2; }
+    function hm(m) { m = Math.round(m); return Math.floor(m / 60) + ':' + ('0' + m % 60).slice(-2); }
+    function hhmm(m) { m = Math.round(m); return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + m % 60).slice(-2); }
+    function stats() {
+      pts = T.filter(function (p) { return !day || dayOf(p) === day; });
+      var gain = 0, loss = 0, mx = 0, mov = 0;
+      for (var k = 0; k < pts.length; k++) {
+        mx = Math.max(mx, pts[k][1]);
+        if (k) {
+          var a = pts[k - 1], b = pts[k]; if (a[0] === b[0]) continue;   // night at the hut
+          if (b[1] > a[1]) gain += b[1] - a[1]; else loss += a[1] - b[1];
+          mov += mins(b[2]) - mins(a[2]);
+        }
+      }
+      pf.querySelector('[data-dist]').textContent = nf1.format(pts[pts.length - 1][0] - pts[0][0]);
+      pf.querySelector('[data-mov]').textContent = hm(mov);
+      pf.querySelector('[data-gain]').textContent = nf.format(gain);
+      pf.querySelector('[data-loss]').textContent = nf.format(loss);
+      pf.querySelector('[data-max]').textContent = nf.format(mx);
+      pf.querySelector('[data-pk]').textContent = day ? data.trip_peaks[day - 1] : data.trip_peaks[0] + data.trip_peaks[1];
+      var x0 = pts[0][0], x1 = pts[pts.length - 1][0], lo = 2000, hi = 4000;
+      X = function (km) { return (km - x0) / (x1 - x0) * 400; }; Y = function (m) { return 150 - (m - lo) / (hi - lo) * 140; };
+      var dp = pts.map(function (p, k) { return (k ? 'L' : 'M') + X(p[0]).toFixed(1) + ' ' + Y(p[1]).toFixed(1); }).join(' ');
+      ln.setAttribute('d', dp); area.setAttribute('d', dp + ' L400 150 L0 150 Z');
+      svg.setAttribute('aria-valuemin', x0); svg.setAttribute('aria-valuemax', x1);
+      var top = pts.reduce(function (a, p) { return p[1] > a[1] ? p : a; }); show(top[0]);
+    }
+    var X, Y, pos = 0;
+    function show(km) {
+      var x0 = pts[0][0], x1 = pts[pts.length - 1][0]; km = Math.max(x0, Math.min(x1, km)); pos = km;
+      var k = 0; while (k < pts.length - 2 && (pts[k + 1][0] < km || (pts[k + 1][0] === km && pts[k + 2] && pts[k + 2][0] === km))) k++;
+      var a = pts[k], b = pts[k + 1] || a, f = b[0] === a[0] ? 0 : (km - a[0]) / (b[0] - a[0]);
+      var m = a[1] + (b[1] - a[1]) * f, t = mins(a[2]) + (mins(b[2]) - mins(a[2])) * f, dn = dayOf(f > 0 ? b : a);
+      cur.setAttribute('x1', X(km)); cur.setAttribute('x2', X(km)); dot.setAttribute('cx', X(km)); dot.setAttribute('cy', Y(m));
+      ele.textContent = nf.format(Math.round(m)) + ' m';
+      atx.textContent = nf1.format(km) + ' ' + S.km + ' · ' + fmt(S.day, dn) + ' ' + hhmm(t);
+      svg.setAttribute('aria-valuenow', km.toFixed(1)); svg.setAttribute('aria-valuetext', ele.textContent + ', ' + atx.textContent);
+    }
+    function at(e) { var r = svg.getBoundingClientRect(), x0 = pts[0][0], x1 = pts[pts.length - 1][0]; show(x0 + (e.clientX - r.left) / r.width * (x1 - x0)); }
+    var drag = false;
+    svg.addEventListener('pointerdown', function (e) { drag = true; svg.setPointerCapture(e.pointerId); at(e); });
+    svg.addEventListener('pointermove', function (e) { if (drag || e.pointerType === 'mouse') at(e); });
+    svg.addEventListener('pointerup', function () { drag = false; });
+    svg.addEventListener('keydown', function (e) {
+      var s = { ArrowLeft: -.2, ArrowRight: .2, ArrowDown: -.2, ArrowUp: .2 }[e.key]; if (s === undefined) return;
+      e.preventDefault(); show(pos + s);
+    });
+    pf.querySelectorAll('[data-day]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        day = +b.dataset.day;
+        pf.querySelectorAll('[data-day]').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
+        stats();
+      });
+    });
+    stats();
+  })();
 })();
